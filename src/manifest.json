@@ -3,7 +3,7 @@
   "Name": "DisplayPad",
   "Description": "OpenDeck device plugin for the MOUNTAIN DisplayPad.",
   "Author": "Brendan Grant",
-  "Version": "0.1.6",
+  "Version": "0.1.7",
   "Icon": "images/icon",
   "CodePathWin": "win-x64/opendeck-displaypad.exe",
   "CodePathLin": "linux-x64/opendeck-displaypad",

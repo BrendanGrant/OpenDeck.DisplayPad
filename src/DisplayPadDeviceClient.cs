@@ -24,18 +24,16 @@ internal sealed class DisplayPadDeviceClient : IAsyncDisposable
     private bool _interfaceClaimed;
     private ushort _buttons;
 
-    private DisplayPadDeviceClient(HidStream commands, UsbContext usbContext, IUsbDevice usbDevice, UsbEndpointWriter display, string stableId)
+    private DisplayPadDeviceClient(HidStream commands, UsbContext usbContext, IUsbDevice usbDevice, UsbEndpointWriter display)
     {
         _commands = commands;
         _usbContext = usbContext;
         _usbDevice = usbDevice;
         _display = display;
-        StableId = stableId;
         _interfaceClaimed = true;
         _readTask = Task.Run(() => ReadLoopAsync(_readCancellation.Token));
     }
 
-    public string StableId { get; }
     public event EventHandler<ButtonEventArgs>? ButtonChanged;
 
     public static Task<DisplayPadDeviceClient> ConnectFirstAsync(CancellationToken cancellationToken)
@@ -77,9 +75,8 @@ internal sealed class DisplayPadDeviceClient : IAsyncDisposable
             claimed = true;
             Log.Info($"Opening interrupt OUT endpoint 0x{DisplayPadProtocol.DisplayEndpointAddress:x2} ...");
             var display = usb.OpenEndpointWriter(WriteEndpointID.Ep02);
-            var stableId = Math.Abs(hid.DevicePath.GetHashCode(StringComparison.Ordinal)).ToString("x8");
-            Log.Info($"DisplayPad transport opened successfully; stable id {stableId}.");
-            return Task.FromResult(new DisplayPadDeviceClient(commands, context, usb, display, stableId));
+            Log.Info("DisplayPad transport opened successfully.");
+            return Task.FromResult(new DisplayPadDeviceClient(commands, context, usb, display));
         }
         catch
         {

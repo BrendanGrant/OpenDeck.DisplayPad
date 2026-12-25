@@ -5,7 +5,10 @@ internal sealed class PluginHost : IAsyncDisposable
     private readonly OpenActionConnection? _openAction;
     private readonly CancellationTokenSource _runCancellation = new();
     private DisplayPadDeviceClient? _device;
-    private string _deviceId = "";
+    // OpenDeck keys profiles by device ID. We expose one DisplayPad, so keep
+    // its ID independent of USB ports and process-specific string hashes.
+    private const string DeviceId = PluginSettings.DeviceNamespace + "-DisplayPad";
+    private bool _registered;
 
     public PluginHost(OpenActionConnection? openAction) => _openAction = openAction;
 
@@ -38,7 +41,6 @@ internal sealed class PluginHost : IAsyncDisposable
         }
 
         _device = await ConnectDeviceWithRetriesAsync(runToken);
-        _deviceId = $"{PluginSettings.DeviceNamespace}-{_device.StableId}";
         _device.ButtonChanged += OnButtonChanged;
         Log.Info("Initializing DisplayPad ...");
         await _device.InitializeAsync(runToken);
@@ -47,8 +49,9 @@ internal sealed class PluginHost : IAsyncDisposable
 
         if (_openAction is not null)
         {
-            await _openAction.RegisterDeviceAsync(_deviceId, DeviceProfile.MountainDisplayPad, runToken);
-            Log.Info($"Registered MOUNTAIN DisplayPad as OpenDeck device {_deviceId}.");
+            await _openAction.RegisterDeviceAsync(DeviceId, DeviceProfile.MountainDisplayPad, runToken);
+            _registered = true;
+            Log.Info($"Registered MOUNTAIN DisplayPad as OpenDeck device {DeviceId}.");
             await RequestRerenderAsync();
             Log.Info("Requested initial image rerender from OpenDeck.");
         }
@@ -69,12 +72,12 @@ internal sealed class PluginHost : IAsyncDisposable
     {
         Log.Info($"button {e.Button} {(e.IsDown ? "down" : "up")}");
         if (_openAction is null) return;
-        if (e.IsDown) await _openAction.KeyDownAsync(_deviceId, e.Button, CancellationToken.None);
-        else await _openAction.KeyUpAsync(_deviceId, e.Button, CancellationToken.None);
+        if (e.IsDown) await _openAction.KeyDownAsync(DeviceId, e.Button, CancellationToken.None);
+        else await _openAction.KeyUpAsync(DeviceId, e.Button, CancellationToken.None);
     }, "button forward failed");
 
-    private Task RequestRerenderAsync() => _openAction is null || string.IsNullOrEmpty(_deviceId)
-        ? Task.CompletedTask : _openAction.RerenderImagesAsync(_deviceId, CancellationToken.None);
+    private Task RequestRerenderAsync() => _openAction is null || !_registered
+        ? Task.CompletedTask : _openAction.RerenderImagesAsync(DeviceId, CancellationToken.None);
 
     private static async Task<DisplayPadDeviceClient> ConnectDeviceWithRetriesAsync(CancellationToken cancellationToken)
     {
@@ -104,7 +107,7 @@ internal sealed class PluginHost : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_openAction is not null && !string.IsNullOrEmpty(_deviceId)) await _openAction.UnregisterDeviceAsync(_deviceId, CancellationToken.None);
+        if (_openAction is not null && _registered) await _openAction.UnregisterDeviceAsync(DeviceId, CancellationToken.None);
         if (_device is not null) await _device.DisposeAsync();
         if (_openAction is not null) await _openAction.DisposeAsync();
         _runCancellation.Dispose();

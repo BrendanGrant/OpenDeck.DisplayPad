@@ -15,6 +15,8 @@ This community plugin supports the MOUNTAIN DisplayPad with USB ID `3282:0009`. 
 
 ## Platform support
 
+Version 0.1.7 uses a single OpenDeck device ID, `MD-DisplayPad`, across restarts and USB ports. Only one DisplayPad is supported at a time. Earlier previews used changing IDs. If upgrading, export your preferred profile before installing and import it on the new device. The plugin leaves older profiles in place.
+
 One download contains all four Native AOT builds. OpenDeck selects the executable for your system.
 
 | Platform | Hardware testing | Requirements |
