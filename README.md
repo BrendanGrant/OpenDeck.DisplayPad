@@ -15,7 +15,9 @@ This community plugin supports the MOUNTAIN DisplayPad with USB ID `3282:0009`. 
 
 ## Platform support
 
-Version 0.1.7 uses a single OpenDeck device ID, `MD-DisplayPad`, across restarts and USB ports. Only one DisplayPad is supported at a time. Earlier previews used changing IDs. If upgrading, export your preferred profile before installing and import it on the new device. The plugin leaves older profiles in place.
+Since 0.1.7 the plugin uses one OpenDeck device ID, `MD-DisplayPad`, across restarts and USB ports. All units share this profile. If upgrading from an earlier preview, export your preferred profile before installing and import it on the new device. The plugin leaves older profiles in place.
+
+Use one DisplayPad at a time. If the plugin detects multiple units during discovery, it waits until only one remains. Connecting another unit while one is active does not register a second device.
 
 One download contains all four Native AOT builds. OpenDeck selects the executable for your system.
 
@@ -27,7 +29,7 @@ One download contains all four Native AOT builds. OpenDeck selects the executabl
 
 ## Troubleshooting
 
-**The DisplayPad is missing from the device picker.** The plugin tries to connect three times at startup. If you plugged it in later or reconnected it, reload the plugin in OpenDeck with the device connected. Check that another program hasn't claimed it.
+**The DisplayPad is missing from the device picker.** Starting with 0.1.8 the plugin keeps looking for a pad while OpenDeck runs. Allow a few seconds after reconnecting for USB discovery and image updates. If the device stays missing, check that another program hasn't claimed it and that only one DisplayPad is connected.
 
 **The keys work but the displays are blank.** Button events and images use separate USB interfaces. Look for a failure to claim interface 1 or a missing image acknowledgment in the plugin log. On Windows, the command interface (3) needs to remain available as HID.
 

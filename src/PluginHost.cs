@@ -1,14 +1,15 @@
+using System.Threading.Channels;
+
 namespace OpenDeck.DisplayPad;
 
 internal sealed class PluginHost : IAsyncDisposable
 {
     private readonly OpenActionConnection? _openAction;
     private readonly CancellationTokenSource _runCancellation = new();
-    private DisplayPadDeviceClient? _device;
     // OpenDeck keys profiles by device ID. We expose one DisplayPad, so keep
     // its ID independent of USB ports and process-specific string hashes.
     private const string DeviceId = PluginSettings.DeviceNamespace + "-DisplayPad";
-    private bool _registered;
+    private double _brightness = PluginSettings.InitialBrightness;
 
     public PluginHost(OpenActionConnection? openAction) => _openAction = openAction;
 
@@ -34,39 +35,115 @@ internal sealed class PluginHost : IAsyncDisposable
             }
             Log.Info("Connected and registered with OpenDeck.");
             _openAction.Closed += (_, _) => _runCancellation.Cancel();
-            _openAction.SetImageRequested += OnSetImageRequested;
-            _openAction.SetBrightnessRequested += OnSetBrightnessRequested;
-            _openAction.DeviceDidConnect += (_, _) => _ = RequestRerenderAsync();
             _ = Task.Run(() => _openAction.ReceiveLoopAsync(runToken), runToken);
         }
 
-        _device = await ConnectDeviceWithRetriesAsync(runToken);
-        _device.ButtonChanged += OnButtonChanged;
-        Log.Info("Initializing DisplayPad ...");
-        await _device.InitializeAsync(runToken);
-        await _device.SetBrightnessAsync(PluginSettings.InitialBrightness, runToken);
-        Log.Info("DisplayPad initialization complete.");
-
-        if (_openAction is not null)
+        // The OpenDeck socket belongs to the plugin. USB handles belong to one
+        // attachment only, even if the same unit returns on the same port.
+        string? lastError = null;
+        while (!runToken.IsCancellationRequested)
         {
-            await _openAction.RegisterDeviceAsync(DeviceId, DeviceProfile.MountainDisplayPad, runToken);
-            _registered = true;
-            Log.Info($"Registered MOUNTAIN DisplayPad as OpenDeck device {DeviceId}.");
-            await RequestRerenderAsync();
-            Log.Info("Requested initial image rerender from OpenDeck.");
+            try
+            {
+                await using var device = await DisplayPadDeviceClient.ConnectFirstAsync(runToken);
+                await device.InitializeAsync(runToken);
+                await device.SetBrightnessAsync(_brightness, runToken);
+                lastError = null;
+                await RunAttachmentAsync(device, runToken);
+            }
+            catch (Exception ex) when (!runToken.IsCancellationRequested && ex is not System.Net.WebSockets.WebSocketException)
+            {
+                if (ex.Message != lastError)
+                    Log.Error($"Waiting for DisplayPad. Retrying automatically: {ex.Message}");
+                lastError = ex.Message;
+            }
+            await Task.Delay(PluginSettings.DeviceConnectRetryDelayMs, runToken);
         }
-        await Task.Delay(Timeout.Infinite, runToken);
     }
 
-    private void OnSetImageRequested(object? sender, SetImageRequest request) => _ = RunEventHandlerAsync(async () =>
+    private async Task RunAttachmentAsync(DisplayPadDeviceClient device, CancellationToken token)
     {
-        if (_device is null || request.Position is < 0 or >= DisplayPadProtocol.KeyCount) return;
-        var pixels = ImagePayloadDecoder.DecodeToBgr24(request.Image, DisplayPadProtocol.IconSize, DisplayPadProtocol.IconSize);
-        await _device.SetKeyImageAsync(request.Position, pixels, CancellationToken.None);
-    }, $"setImage failed for position {request.Position}");
+        if (_openAction is null)
+        {
+            await device.ReaderStopped.WaitAsync(token);
+            return;
+        }
 
-    private void OnSetBrightnessRequested(object? sender, SetBrightnessRequest request)
-        => _ = RunEventHandlerAsync(() => _device?.SetBrightnessAsync(request.Brightness, CancellationToken.None) ?? Task.CompletedTask, "setBrightness failed");
+        // A single writer drains updates for this attachment. Never let an old
+        // frame cross a reconnect or release the USB interface during a write.
+        using var session = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var updates = Channel.CreateUnbounded<Func<Task>>(new() { SingleReader = true });
+        void Image(object? sender, SetImageRequest request)
+        {
+            if (request.DeviceId != DeviceId || request.Position is < 0 or >= DisplayPadProtocol.KeyCount) return;
+            updates.Writer.TryWrite(() =>
+            {
+                byte[] pixels;
+                try { pixels = ImagePayloadDecoder.DecodeToBgr24(request.Image, DisplayPadProtocol.IconSize, DisplayPadProtocol.IconSize); }
+                catch (Exception ex) when (ex is FormatException or InvalidOperationException)
+                {
+                    Log.Error($"Invalid image for key {request.Position}: {ex.Message}");
+                    return Task.CompletedTask;
+                }
+                return device.SetKeyImageAsync(request.Position, pixels, session.Token);
+            });
+        }
+
+        void Brightness(object? sender, SetBrightnessRequest request)
+        {
+            if (request.DeviceId != DeviceId) return;
+            updates.Writer.TryWrite(() =>
+            {
+                _brightness = request.Brightness;
+                return device.SetBrightnessAsync(_brightness, session.Token);
+            });
+        }
+
+        async Task WriteUpdatesAsync()
+        {
+            await foreach (var update in updates.Reader.ReadAllAsync(session.Token))
+            {
+                session.Token.ThrowIfCancellationRequested();
+                await update();
+            }
+        }
+
+        _openAction.SetImageRequested += Image;
+        _openAction.SetBrightnessRequested += Brightness;
+        var registered = false;
+        var writer = WriteUpdatesAsync();
+        try
+        {
+            await _openAction.RegisterDeviceAsync(DeviceId, DeviceProfile.MountainDisplayPad, token);
+            registered = true;
+            device.ButtonChanged += OnButtonChanged;
+            Log.Info($"Registered MOUNTAIN DisplayPad as OpenDeck device {DeviceId}.");
+            await _openAction.RerenderImagesAsync(DeviceId, token);
+            await Task.WhenAny(device.ReaderStopped, writer).WaitAsync(token);
+        }
+        finally
+        {
+            device.ButtonChanged -= OnButtonChanged;
+            _openAction.SetImageRequested -= Image;
+            _openAction.SetBrightnessRequested -= Brightness;
+            updates.Writer.TryComplete();
+            session.Cancel();
+            try
+            {
+                await writer;
+            }
+            catch (OperationCanceledException) when (session.IsCancellationRequested) { }
+            finally
+            {
+                if (registered && !token.IsCancellationRequested)
+                {
+                    // OpenDeck flushes pending profile changes on deregistration.
+                    await _openAction.UnregisterDeviceAsync(DeviceId, token);
+                    Log.Info($"Deregistered {DeviceId}. Waiting for reconnection.");
+                }
+            }
+        }
+    }
 
     private void OnButtonChanged(object? sender, ButtonEventArgs e) => _ = RunEventHandlerAsync(async () =>
     {
@@ -76,30 +153,6 @@ internal sealed class PluginHost : IAsyncDisposable
         else await _openAction.KeyUpAsync(DeviceId, e.Button, CancellationToken.None);
     }, "button forward failed");
 
-    private Task RequestRerenderAsync() => _openAction is null || !_registered
-        ? Task.CompletedTask : _openAction.RerenderImagesAsync(DeviceId, CancellationToken.None);
-
-    private static async Task<DisplayPadDeviceClient> ConnectDeviceWithRetriesAsync(CancellationToken cancellationToken)
-    {
-        Exception? lastError = null;
-        for (var attempt = 1; attempt <= Math.Max(1, PluginSettings.DeviceConnectAttempts); attempt++)
-        {
-            try
-            {
-                Log.Info($"DisplayPad connection attempt {attempt}/{PluginSettings.DeviceConnectAttempts} ...");
-                return await DisplayPadDeviceClient.ConnectFirstAsync(cancellationToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                lastError = ex;
-                Log.Error($"DisplayPad connection attempt {attempt} failed: {ex}");
-                if (attempt < PluginSettings.DeviceConnectAttempts)
-                    await Task.Delay(PluginSettings.DeviceConnectRetryDelayMs, cancellationToken);
-            }
-        }
-        throw new IOException($"Unable to connect to the MOUNTAIN DisplayPad after {PluginSettings.DeviceConnectAttempts} attempt(s).", lastError);
-    }
-
     private static async Task RunEventHandlerAsync(Func<Task> action, string errorPrefix)
     {
         try { await action(); } catch (Exception ex) { Log.Error($"{errorPrefix}: {ex.Message}"); }
@@ -107,8 +160,6 @@ internal sealed class PluginHost : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_openAction is not null && _registered) await _openAction.UnregisterDeviceAsync(DeviceId, CancellationToken.None);
-        if (_device is not null) await _device.DisposeAsync();
         if (_openAction is not null) await _openAction.DisposeAsync();
         _runCancellation.Dispose();
     }

@@ -18,7 +18,6 @@ internal static class PluginSettings
     public static int ReadLoopShutdownTimeoutMs = 1000;
     public static int PacketTraceByteCount = 16;
     public static int UnexpectedResponseTraceByteCount = 12;
-    public static int DeviceConnectAttempts = 3;
     public static int DeviceConnectRetryDelayMs = 1000;
     public static double InitialBrightness = 0.8;
 }

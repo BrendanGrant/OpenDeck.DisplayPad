@@ -35,15 +35,15 @@ internal sealed class DisplayPadDeviceClient : IAsyncDisposable
     }
 
     public event EventHandler<ButtonEventArgs>? ButtonChanged;
+    public Task ReaderStopped => _readTask;
 
     public static Task<DisplayPadDeviceClient> ConnectFirstAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        Log.Info($"Enumerating HID devices for {DisplayPadProtocol.VendorId:x4}:{DisplayPadProtocol.ProductId:x4} ...");
         var candidates = DeviceList.Local.GetHidDevices(DisplayPadProtocol.VendorId, DisplayPadProtocol.ProductId).ToArray();
-        Log.Info($"HID enumeration returned {candidates.Length} interface candidate(s).");
-        foreach (var candidate in candidates)
-            Log.Info($"HID candidate path={candidate.DevicePath} input={candidate.GetMaxInputReportLength()} output={candidate.GetMaxOutputReportLength()} feature={candidate.GetMaxFeatureReportLength()}");
+        if (PluginSettings.TraceDiscovery)
+            foreach (var candidate in candidates)
+                Log.Info($"HID candidate path={candidate.DevicePath} input={candidate.GetMaxInputReportLength()} output={candidate.GetMaxOutputReportLength()}");
 
         var hid = candidates
             .Where(device => device.GetMaxInputReportLength() >= DisplayPadProtocol.DeviceReportLength &&
@@ -56,17 +56,23 @@ internal sealed class DisplayPadDeviceClient : IAsyncDisposable
         Log.Info($"Opening DisplayPad command interface: {hid.DevicePath}");
         if (!hid.TryOpen(out var commands))
             throw new IOException($"Unable to open the DisplayPad command interface '{hid.DevicePath}'. It may be owned by Base Camp or another process.");
-        commands.ReadTimeout = PluginSettings.HidReadTimeoutMs;
 
         UsbContext? context = null;
         IUsbDevice? usb = null;
         var claimed = false;
         try
         {
+            commands.ReadTimeout = PluginSettings.HidReadTimeoutMs;
+            commands.WriteTimeout = PluginSettings.CommandTimeoutMs;
             Log.Info($"Creating libusb context for display endpoint 0x{DisplayPadProtocol.DisplayEndpointAddress:x2} ...");
             context = new UsbContext();
-            usb = context.Find(new UsbDeviceFinder(DisplayPadProtocol.VendorId, DisplayPadProtocol.ProductId))
-                ?? throw new IOException("MOUNTAIN DisplayPad was visible through HID but not through libusb. Check the Windows interface driver binding.");
+            // HID and libusb enumeration order can differ. Never pair two pads by index.
+            using var matches = context.FindAll(new UsbDeviceFinder(DisplayPadProtocol.VendorId, DisplayPadProtocol.ProductId));
+            if (matches.Count == 0)
+                throw new IOException("DisplayPad is visible through HID but not libusb. Check USB permissions and driver binding.");
+            if (matches.Count > 1)
+                throw new IOException("Multiple DisplayPads detected. Connect only one to use the shared DisplayPad profile.");
+            usb = matches[0].Clone();
             Log.Info($"libusb found {usb.VendorId:x4}:{usb.ProductId:x4}; opening device ...");
             usb.Open();
             Log.Info($"Claiming display interface {DisplayPadProtocol.DisplayInterfaceNumber} ...");
@@ -86,6 +92,7 @@ internal sealed class DisplayPadDeviceClient : IAsyncDisposable
                 try { usb.ReleaseInterface(DisplayPadProtocol.DisplayInterfaceNumber); } catch { }
             }
             try { usb?.Close(); } catch { }
+            usb?.Dispose();
             context?.Dispose();
             commands.Dispose();
             throw;
@@ -200,7 +207,7 @@ internal sealed class DisplayPadDeviceClient : IAsyncDisposable
                 try
                 {
                     var read = await _commands.ReadAsync(buffer, 0, buffer.Length, cancellationToken);
-                    if (read <= 0) continue;
+                    if (read <= 0) throw new EndOfStreamException("DisplayPad command interface closed.");
                     var payload = DisplayPadProtocol.NormalizeInputReport(buffer.AsSpan(0, read));
                     if (PluginSettings.TracePackets)
                         Log.Info($"hid rx {FormatPacketPrefix(payload, PluginSettings.PacketTraceByteCount)}");
@@ -249,6 +256,7 @@ internal sealed class DisplayPadDeviceClient : IAsyncDisposable
             _interfaceClaimed = false;
         }
         try { _usbDevice.Close(); } catch (Exception ex) { Log.Error($"USB close failed: {ex.Message}"); }
+        _usbDevice.Dispose();
         _usbContext.Dispose();
         _transactionLock.Dispose();
         _readCancellation.Dispose();
