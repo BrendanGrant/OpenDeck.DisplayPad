@@ -142,7 +142,11 @@ jobs:
           chmod +x "$plugin_dir/osx-arm64/opendeck-displaypad"
 
           cd output/expanded
-          zip -r "../$plugin_name" "$plugin_name"
+          zip -r "../$plugin_name" "$plugin_name" -x '*.dSYM/*' '*.dSYM/'
+          if unzip -Z1 "../$plugin_name" | grep -E '\.dSYM(/|$)'; then
+            echo "Unexpected macOS debug symbols in plugin archive" >&2
+            exit 1
+          fi
           bytes=$(stat -c %s "../$plugin_name")
           echo "Native AOT package: $bytes bytes" >> "$GITHUB_STEP_SUMMARY"
           unzip -t "../$plugin_name"
