@@ -158,8 +158,26 @@ jobs:
           path: output/io.github.brendangrant.opendeck.displaypad.sdPlugin
           if-no-files-found: error
 
-      - name: Publish GitHub release asset
+      # Publishing a prerelease through GitHub can itself trigger a tag push.
+      # Keep the tested assets and release status intact in that case.
+      - name: Check for an existing release
+        id: release
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = [Uri]::EscapeDataString($env:GITHUB_REF_NAME)
+          $url = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/releases/tags/$tag"
+          $response = Invoke-WebRequest -Uri $url -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -SkipHttpErrorCheck
+          switch ([int]$response.StatusCode) {
+            200 { Write-Host "Release already exists. Keeping existing assets." }
+            404 { "publish=true" >> $env:GITHUB_OUTPUT }
+            default { throw "Release lookup failed with HTTP $($response.StatusCode)." }
+          }
+
+      - name: Publish GitHub release asset
+        if: steps.release.outputs.publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: output/io.github.brendangrant.opendeck.displaypad.sdPlugin
