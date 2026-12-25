@@ -44,6 +44,7 @@ internal static class DisplayPadProtocol
     private const byte InitializeCommand = 0x11;
     private const byte InitializeVariant = 0x80;
     private const byte InitializeEnabled = 0x01;
+    private static ReadOnlySpan<byte> StartupPrefix => [0xff, 0xaa];
 
     private const byte BrightnessCommand = 0x12;
     private const byte BrightnessVariant = 0x03;
@@ -78,6 +79,10 @@ internal static class DisplayPadProtocol
         payload[FirstArgumentOffset] = InitializeEnabled;
         return report;
     }
+
+    // Observed on cold boot before the first successful initialization. Its
+    // precise meaning is unknown, so it can prompt a retry but never unlocks I/O.
+    public static bool IsStartupReport(ReadOnlySpan<byte> payload) => payload.StartsWith(StartupPrefix);
 
     /// <summary>Returns true when a payload echoes the initialization prefix.</summary>
     public static bool IsInitializationAcknowledgment(ReadOnlySpan<byte> payload)

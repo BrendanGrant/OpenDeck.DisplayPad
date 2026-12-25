@@ -101,15 +101,11 @@ internal sealed class DisplayPadDeviceClient : IAsyncDisposable
 
     public async Task InitializeAsync(CancellationToken cancellationToken)
     {
-        Log.Info("Sending DisplayPad initialization command 11 80 00 00 01 ...");
         await _transactionLock.WaitAsync(cancellationToken);
         try
         {
             DrainResponses();
-            await SendCommandCoreAsync(DisplayPadProtocol.CreateInitializationCommand(), cancellationToken);
-            var response = await WaitForResponseAsync(static report => DisplayPadProtocol.IsInitializationAcknowledgment(report),
-                "initialization echo", cancellationToken);
-            Log.Info($"DisplayPad initialization acknowledged: {FormatPacketPrefix(response, PluginSettings.UnexpectedResponseTraceByteCount)}");
+            await DisplayPadHandshake.InitializeAsync(_responses.Reader, SendCommandCoreAsync, cancellationToken);
             await Task.Delay(PluginSettings.PostInitializationSettleMs, cancellationToken);
         }
         finally { _transactionLock.Release(); }
